@@ -1,0 +1,15 @@
+## Ignore Visual Studio / .NET build artifacts
+bin/
+obj/
+.vs/
+*.user
+*.userosscache
+*.sln.docstates
+
+## User secrets are stored in %APPDATA%/Microsoft/UserSecrets/ and never in the repo
+
+## Environment specific settings
+appsettings.Development.json
+
+## Uploaded user media
+wwwroot/uploads/
