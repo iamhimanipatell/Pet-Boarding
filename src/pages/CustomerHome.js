@@ -755,9 +755,9 @@ function CustomerHome() {
           <div className="footer-section">
             <h3>Follow Us</h3>
             <div className="social-links">
-              <a href="#" className="social-link">Facebook</a>
-              <a href="#" className="social-link">Instagram</a>
-              <a href="#" className="social-link">Twitter</a>
+              <a href="https://facebook.com" target="_blank" rel="noopener noreferrer" className="social-link">Facebook</a>
+              <a href="https://instagram.com" target="_blank" rel="noopener noreferrer" className="social-link">Instagram</a>
+              <a href="https://x.com" target="_blank" rel="noopener noreferrer" className="social-link">Twitter</a>
             </div>
           </div>
         </div>
