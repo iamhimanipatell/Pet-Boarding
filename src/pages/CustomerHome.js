@@ -1,5 +1,5 @@
 // CustomerHome.js
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   submitBookingRequest, 
   submitReview, 
@@ -33,8 +33,21 @@ function CustomerHome() {
   // AI Assistant State
   const [showChatInput, setShowChatInput] = useState(false);
   const [chatMessage, setChatMessage] = useState('');
+  const [chatImage, setChatImage] = useState(null);
+  const [chatImagePreview, setChatImagePreview] = useState(null);
+  const [chatAudio, setChatAudio] = useState(null);
+  const [chatAudioUrl, setChatAudioUrl] = useState(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [aiPhotoNotice, setAiPhotoNotice] = useState(null);
+  const [aiVoiceNotice, setAiVoiceNotice] = useState(null);
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState(null);
+
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordingTimerRef = useRef(null);
 
   // Testimonials/Reviews State
   const [approvedReviews, setApprovedReviews] = useState([]);
@@ -56,7 +69,143 @@ function CustomerHome() {
   // Load approved reviews on mount
   useEffect(() => {
     loadApprovedReviews();
+    return () => {
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        mediaRecorderRef.current.stop();
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+      }
+    };
   }, []);
+
+  const createPreviewUrl = (file) => {
+    if (file && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      return URL.createObjectURL(file);
+    }
+    return null;
+  };
+
+  const stopRecordingCleanup = () => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    setIsRecording(false);
+  };
+
+  const getSupportedAudioMimeType = () => {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+      return '';
+    }
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4;codecs=mp4a.40.2',
+      'audio/mp4',
+      'audio/ogg;codecs=opus',
+      'audio/ogg'
+    ];
+    return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
+  };
+
+  const formatRecordingTime = (totalSeconds) => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${mins}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const handleStartRecording = async () => {
+    if (!navigator?.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setChatError("Voice recording is not supported in this browser. Please type or attach an image instead.");
+      return;
+    }
+
+    setChatError(null);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const mimeType = getSupportedAudioMimeType();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      setChatAudio(null);
+      setChatAudioUrl(null);
+      setRecordingSeconds(0);
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const resolvedMime = recorder.mimeType || mimeType || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: resolvedMime });
+        if (blob.size > 10 * 1024 * 1024) {
+          setChatError("Voice recording exceeds the maximum upload limit of 10 MB.");
+          stopRecordingCleanup();
+          return;
+        }
+        const ext = resolvedMime.includes('mp4')
+          ? 'mp4'
+          : resolvedMime.includes('ogg')
+            ? 'ogg'
+            : 'webm';
+        const audioFile = typeof File !== 'undefined'
+          ? new File([blob], `voice-booking.${ext}`, { type: resolvedMime })
+          : blob;
+
+        setChatAudio(audioFile);
+        setChatAudioUrl(createPreviewUrl(audioFile));
+        stopRecordingCleanup();
+      };
+
+      recorder.start();
+      setIsRecording(true);
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => {
+          if (prev + 1 >= 120) {
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+              mediaRecorderRef.current.stop();
+            }
+            return 120;
+          }
+          return prev + 1;
+        });
+      }, 1000);
+    } catch (err) {
+      stopRecordingCleanup();
+      setChatError("Could not access your microphone. Please allow microphone permission and try again.");
+    }
+  };
+
+  const handleStopRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      stopRecordingCleanup();
+    }
+  };
+
+  const handleRemoveChatAudio = () => {
+    setChatAudio(null);
+    setChatAudioUrl(null);
+    setRecordingSeconds(0);
+  };
 
   const clearForm = () => {
     setCustomerName('');
@@ -73,19 +222,104 @@ function CustomerHome() {
     setMessage('');
     setPetPhoto(null);
     setPetPhotoPreview(null);
+    setAiPhotoNotice(null);
+    setAiVoiceNotice(null);
+  };
+
+  const validateAndSetChatImage = (file) => {
+    if (!file) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      setChatError("Image exceeds the maximum upload limit of 5 MB.");
+      return;
+    }
+
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const lowerName = (file.name || '').toLowerCase();
+    const hasAllowedExt = /\.(jpe?g|png|webp)$/.test(lowerName);
+    if (file.type && !allowedTypes.includes(file.type.toLowerCase()) && !hasAllowedExt) {
+      setChatError("Unsupported image format. Please attach a JPG, PNG, or WEBP image.");
+      return;
+    }
+
+    setChatError(null);
+    setChatImage(file);
+    setChatImagePreview(createPreviewUrl(file));
+  };
+
+  const handleChatImageChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      validateAndSetChatImage(file);
+    }
+  };
+
+  const handleChatPaste = (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i].type && items[i].type.startsWith('image/')) {
+        const pastedFile = items[i].getAsFile();
+        if (pastedFile) {
+          validateAndSetChatImage(pastedFile);
+          break;
+        }
+      }
+    }
+  };
+
+  const handleRemoveChatImage = () => {
+    setChatImage(null);
+    setChatImagePreview(null);
+  };
+
+  const hasPopulatedBookingField = (data) => {
+    if (!data || typeof data !== 'object') return false;
+    const bookingKeys = [
+      'customerName', 'phoneNumber', 'email', 'petName', 'petType',
+      'breed', 'petAge', 'startDate', 'endDate', 'serviceType',
+      'specialRequirements', 'message'
+    ];
+    return bookingKeys.some((key) => {
+      const val = data[key];
+      if (val === null || val === undefined) return false;
+      if (typeof val === 'string') return val.trim().length > 0;
+      return true;
+    });
   };
 
   const handleChatSubmit = async (e) => {
     e.preventDefault();
-    if (!chatMessage.trim()) return;
+    if (isRecording || (!chatMessage.trim() && !chatImage && !chatAudio)) return;
 
     setChatLoading(true);
     setChatError(null);
     setBookingError(null);
     
     try {
-      const data = await parseBookingText(chatMessage);
+      const data = chatAudio
+        ? await parseBookingText(chatMessage, chatImage, chatAudio)
+        : chatImage
+          ? await parseBookingText(chatMessage, chatImage)
+          : await parseBookingText(chatMessage);
       console.log('RAW PARSE RESPONSE:', JSON.stringify(data, null, 2));
+
+      if (chatImage && data.imageCategory === 'unrelated' && !hasPopulatedBookingField(data)) {
+        setChatError(
+          data.photoSummary ||
+          "No pet or booking details were spotted in the attached image. Please try another photo or describe your booking."
+        );
+        return;
+      }
+
+      if (chatAudio && !hasPopulatedBookingField(data)) {
+        setChatError(
+          data.transcript
+            ? `Heard "${data.transcript}", but couldn't find booking details. Please try speaking again or type your request.`
+            : "Couldn't hear any booking details in your voice recording. Please try speaking again."
+        );
+        return;
+      }
       
       // Clear form first to make sure we don't carry over stale/partially invalid values
       clearForm();
@@ -131,14 +365,51 @@ function CustomerHome() {
       if (data.specialRequirements) setSpecialRequirements(data.specialRequirements);
       if (data.message) setMessage(data.message);
 
+      if (chatAudio && data.transcript) {
+        setAiVoiceNotice(data.transcript);
+      }
+
+      if (chatImage) {
+        if (data.imageCategory === 'document_or_note') {
+          setAiPhotoNotice({
+            type: 'info',
+            text: data.photoSummary || 'Details were extracted from your attached image/document. You can optionally attach a pet photo below.'
+          });
+        } else if (data.imageCategory === 'unrelated') {
+          setAiPhotoNotice({
+            type: 'warning',
+            text: data.photoSummary || 'Form filled from your message, but the attached image did not appear to show a pet.'
+          });
+        } else {
+          setPetPhoto(chatImage);
+          setPetPhotoPreview(chatImagePreview || createPreviewUrl(chatImage));
+          setAiPhotoNotice({
+            type: 'success',
+            text: data.photoSummary
+              ? `${data.photoSummary} The photo has also been attached to your booking below.`
+              : 'Pet details were spotted from your photo and attached to your booking below.'
+          });
+        }
+      }
+
       setShowChatInput(false);
       setChatMessage('');
+      setChatImage(null);
+      setChatImagePreview(null);
+      setChatAudio(null);
+      setChatAudioUrl(null);
+      setRecordingSeconds(0);
     } catch (err) {
       console.error('CHAT SUBMIT ERROR:', err.message, err);
       clearForm();
       setChatError("Couldn't understand that, please fill the form manually");
       setShowChatInput(false);
       setChatMessage('');
+      setChatImage(null);
+      setChatImagePreview(null);
+      setChatAudio(null);
+      setChatAudioUrl(null);
+      setRecordingSeconds(0);
     } finally {
       setChatLoading(false);
     }
@@ -213,21 +484,7 @@ function CustomerHome() {
       const response = await submitBookingRequest(formData);
       if (response.success) {
         setBookingSuccess("Your booking request has been submitted successfully! Our team will verify and get back to you shortly.");
-        // Reset form
-        setCustomerName('');
-        setPhoneNumber('');
-        setEmail('');
-        setPetName('');
-        setPetType('');
-        setBreed('');
-        setPetAge('');
-        setCheckIn('');
-        setCheckOut('');
-        setService('');
-        setSpecialRequirements('');
-        setMessage('');
-        setPetPhoto(null);
-        setPetPhotoPreview(null);
+        clearForm();
       }
     } catch (err) {
       setBookingError(err.message || "An error occurred while submitting booking request.");
@@ -340,7 +597,7 @@ function CustomerHome() {
             <div className="chat-assistant-container">
               <h3>✨ AI Booking Assistant</h3>
               <p className="chat-assistant-subtitle">
-                Describe your booking details (name, pet, dates, service) in natural language, and the assistant will pre-fill the form for you!
+                Speak your request hands-free, type in natural language, or attach a pet photo / vet card — the assistant will pre-fill the form for you!
               </p>
 
               <form onSubmit={handleChatSubmit}>
@@ -348,24 +605,119 @@ function CustomerHome() {
                   <textarea
                     value={chatMessage}
                     onChange={(e) => setChatMessage(e.target.value)}
-                    placeholder="e.g. My name is John Doe, phone 1234567, email john@example.com. I want to book basic boarding for my dog Max (Pug, 3 years old) from August 10, 2026 to August 15, 2026."
+                    onPaste={handleChatPaste}
+                    placeholder="e.g. My name is John Doe, phone 1234567, email john@example.com. I want to book basic boarding for my dog Max (Pug, 3 years old) from August 10, 2026 to August 15, 2026. (Or click Speak Request below!)"
                     rows="4"
-                    required
+                    required={!chatImage && !chatAudio}
                     disabled={chatLoading}
                   />
                 </div>
+
+                <div className="form-group chat-voice-group">
+                  <div className="chat-voice-controls">
+                    {!isRecording ? (
+                      <button
+                        type="button"
+                        className="voice-record-btn"
+                        onClick={handleStartRecording}
+                        disabled={chatLoading}
+                      >
+                        🎤 {chatAudio ? 'Record Again' : 'Speak Request'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="voice-record-btn recording"
+                        onClick={handleStopRecording}
+                      >
+                        ⏹ Stop Recording ({formatRecordingTime(recordingSeconds)})
+                      </button>
+                    )}
+                    <span className="chat-voice-hint">
+                      {isRecording
+                        ? 'Listening... say your name, pet, dates, and service.'
+                        : 'Hands-free voice input (up to 2 min)'}
+                    </span>
+                  </div>
+
+                  {chatAudio && (
+                    <div className="chat-audio-preview-card">
+                      {chatAudioUrl && (
+                        <audio controls src={chatAudioUrl} className="chat-audio-player" />
+                      )}
+                      <div className="chat-audio-meta">
+                        <span className="chat-image-filename">
+                          Voice note ready ({formatRecordingTime(recordingSeconds)})
+                        </span>
+                        <button
+                          type="button"
+                          className="chat-image-remove-btn"
+                          onClick={handleRemoveChatAudio}
+                          disabled={chatLoading}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="form-group chat-image-upload-group">
+                  <label htmlFor="chatImage">Attach Pet Photo or Vet / Booking Image (Optional)</label>
+                  <input
+                    type="file"
+                    id="chatImage"
+                    accept="image/jpeg,image/png,image/webp,image/*"
+                    onChange={handleChatImageChange}
+                    disabled={chatLoading}
+                  />
+                  {chatImage && (
+                    <div className="chat-image-preview-card">
+                      {chatImagePreview && (
+                        <img
+                          src={chatImagePreview}
+                          alt="AI Assistant Preview"
+                          className="chat-image-preview-thumb"
+                        />
+                      )}
+                      <div className="chat-image-preview-meta">
+                        <span className="chat-image-filename">{chatImage.name || 'Attached image'}</span>
+                        <button
+                          type="button"
+                          className="chat-image-remove-btn"
+                          onClick={handleRemoveChatImage}
+                          disabled={chatLoading}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="chat-assistant-actions">
                   <button 
                     type="submit" 
                     className="primary-button" 
-                    disabled={chatLoading}
+                    disabled={chatLoading || isRecording || (!chatMessage.trim() && !chatImage && !chatAudio)}
                   >
-                    {chatLoading ? "Parsing message..." : "Fill Form"}
+                    {chatLoading
+                      ? (chatAudio && chatImage
+                          ? "Analyzing voice, photo & message..."
+                          : chatAudio
+                            ? "Listening & filling form..."
+                            : chatImage
+                              ? "Analyzing photo & message..."
+                              : "Parsing message...")
+                      : "Fill Form"}
                   </button>
                   <button 
                     type="button" 
                     className="secondary-button"
                     onClick={() => {
+                      if (isRecording) {
+                        handleStopRecording();
+                      }
                       setShowChatInput(false);
                       setChatError(null);
                     }}
@@ -391,6 +743,18 @@ function CustomerHome() {
                   ✨ Fill this out by chatting instead
                 </button>
               </div>
+
+              {aiVoiceNotice && (
+                <div className="alert booking-alert booking-alert-success">
+                  <strong>🎙️ AI Voice Transcript:</strong> "{aiVoiceNotice}"
+                </div>
+              )}
+
+              {aiPhotoNotice && (
+                <div className={`alert booking-alert booking-alert-${aiPhotoNotice.type === 'warning' ? 'error' : 'success'}`}>
+                  <strong>✨ AI Vision:</strong> {aiPhotoNotice.text}
+                </div>
+              )}
 
               <form className="booking-form" onSubmit={handleBookingSubmit}>
                 <div className="form-group-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
@@ -555,13 +919,32 @@ function CustomerHome() {
                     accept="image/*" 
                     onChange={handleBookingPhotoChange} 
                   />
-                  {petPhotoPreview && (
-                    <div style={{ marginTop: '10px' }}>
-                      <img 
-                        src={petPhotoPreview} 
-                        alt="Pet Preview" 
-                        style={{ maxWidth: '150px', maxHeight: '150px', borderRadius: '8px', border: '1px solid #CCC' }} 
-                      />
+                  {(petPhotoPreview || petPhoto) && (
+                    <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      {petPhotoPreview && (
+                        <img 
+                          src={petPhotoPreview} 
+                          alt="Pet Preview" 
+                          style={{ maxWidth: '150px', maxHeight: '150px', borderRadius: '8px', border: '1px solid #CCC' }} 
+                        />
+                      )}
+                      <div>
+                        {petPhoto && (
+                          <div style={{ fontSize: '0.85rem', color: '#555', marginBottom: '6px' }}>
+                            Attached: <strong>{petPhoto.name}</strong>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className="chat-image-remove-btn"
+                          onClick={() => {
+                            setPetPhoto(null);
+                            setPetPhotoPreview(null);
+                          }}
+                        >
+                          Remove photo
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

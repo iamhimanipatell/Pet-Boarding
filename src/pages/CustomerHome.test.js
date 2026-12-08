@@ -116,4 +116,202 @@ describe('CustomerHome - AI Booking Assistant', () => {
     // Check that form was cleared and fields are empty
     expect(container.querySelector('#customerName').value).toBe('');
   });
+
+  test('detects pet details from an attached photo in AI assistant and attaches it to the booking form', async () => {
+    parseBookingText.mockResolvedValue({
+      petType: 'Dog',
+      breed: 'Golden Retriever',
+      imageCategory: 'pet_photo',
+      photoSummary: 'Spotted a Golden Retriever (Dog) in your photo.',
+    });
+
+    const { container } = render(<CustomerHome />);
+
+    fireEvent.click(screen.getByText(/Fill this out by chatting instead/i));
+
+    const file = new File(['dummy-image'], 'buddy.jpg', { type: 'image/jpeg' });
+    const fileInput = container.querySelector('#chatImage');
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    expect(screen.getByText('buddy.jpg')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText(/Fill Form/i));
+
+    await waitFor(() => {
+      expect(container.querySelector('#petType')).toBeInTheDocument();
+    });
+
+    expect(parseBookingText).toHaveBeenCalledWith('', file);
+    expect(container.querySelector('#petType').value).toBe('Dog');
+    expect(container.querySelector('#breed').value).toBe('Golden Retriever');
+    expect(screen.getByText(/Spotted a Golden Retriever \(Dog\) in your photo\./i)).toBeInTheDocument();
+    expect(screen.getByText('buddy.jpg')).toBeInTheDocument();
+  });
+
+  test('extracts details from a document image without attaching it as the pet photo', async () => {
+    parseBookingText.mockResolvedValue({
+      petName: 'Milo',
+      petType: 'Cat',
+      specialRequirements: 'Vaccinated, needs hypoallergenic food',
+      imageCategory: 'document_or_note',
+      photoSummary: 'Extracted pet name and dietary requirements from the vet card.',
+    });
+
+    const { container } = render(<CustomerHome />);
+
+    fireEvent.click(screen.getByText(/Fill this out by chatting instead/i));
+
+    const docFile = new File(['vet-card'], 'vet-card.png', { type: 'image/png' });
+    fireEvent.change(container.querySelector('#chatImage'), { target: { files: [docFile] } });
+    fireEvent.click(screen.getByText(/Fill Form/i));
+
+    await waitFor(() => {
+      expect(container.querySelector('#petName')).toBeInTheDocument();
+    });
+
+    expect(container.querySelector('#petName').value).toBe('Milo');
+    expect(container.querySelector('#petType').value).toBe('Cat');
+    expect(container.querySelector('#specialRequirements').value).toBe('Vaccinated, needs hypoallergenic food');
+    expect(screen.getByText(/Extracted pet name and dietary requirements from the vet card\./i)).toBeInTheDocument();
+    expect(screen.queryByText(/Attached:/i)).not.toBeInTheDocument();
+  });
+
+  test('stays in AI assistant with helpful message when an unrelated image has no booking info', async () => {
+    parseBookingText.mockResolvedValue({
+      imageCategory: 'unrelated',
+      photoSummary: 'The image shows a parked car with no pet or booking details.',
+    });
+
+    const { container } = render(<CustomerHome />);
+
+    fireEvent.click(screen.getByText(/Fill this out by chatting instead/i));
+
+    const randomFile = new File(['car'], 'car.jpg', { type: 'image/jpeg' });
+    fireEvent.change(container.querySelector('#chatImage'), { target: { files: [randomFile] } });
+    fireEvent.click(screen.getByText(/Fill Form/i));
+
+    await waitFor(() => {
+      expect(screen.getByText(/The image shows a parked car with no pet or booking details\./i)).toBeInTheDocument();
+    });
+
+    expect(container.querySelector('#chatImage')).toBeInTheDocument();
+  });
+
+  test('records voice audio via MediaRecorder and pre-fills booking form with transcript', async () => {
+    const stopTrackMock = jest.fn();
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalMediaRecorder = global.MediaRecorder;
+
+    let capturedRecorder = null;
+    class MockMediaRecorder {
+      constructor(stream, options) {
+        this.stream = stream;
+        this.mimeType = options?.mimeType || 'audio/webm';
+        this.state = 'inactive';
+        this.ondataavailable = null;
+        this.onstop = null;
+        capturedRecorder = this;
+      }
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        if (this.ondataavailable) {
+          this.ondataavailable({ data: new Blob(['voice-bytes'], { type: 'audio/webm' }) });
+        }
+        if (this.onstop) {
+          this.onstop();
+        }
+      }
+      static isTypeSupported(type) {
+        return type === 'audio/webm';
+      }
+    }
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: jest.fn().mockResolvedValue({
+          getTracks: () => [{ stop: stopTrackMock }],
+        }),
+      },
+    });
+    global.MediaRecorder = MockMediaRecorder;
+
+    parseBookingText.mockResolvedValue({
+      customerName: 'Priya Sharma',
+      petName: 'Bruno',
+      petType: 'Dog',
+      serviceType: 'Boarding',
+      startDate: '2026-12-10',
+      endDate: '2026-12-12',
+      transcript: 'Hi, this is Priya Sharma. Book boarding for my dog Bruno from December 10 to December 12.',
+    });
+
+    try {
+      const { container } = render(<CustomerHome />);
+
+      fireEvent.click(screen.getByText(/Fill this out by chatting instead/i));
+      fireEvent.click(screen.getByText(/Speak Request/i));
+
+      await waitFor(() => {
+        expect(screen.getByText(/Stop Recording/i)).toBeInTheDocument();
+      });
+
+      expect(capturedRecorder).not.toBeNull();
+      fireEvent.click(screen.getByText(/Stop Recording/i));
+
+      await waitFor(() => {
+        expect(screen.getByText(/Voice note ready/i)).toBeInTheDocument();
+      });
+      expect(stopTrackMock).toHaveBeenCalled();
+
+      fireEvent.click(screen.getByText(/Fill Form/i));
+
+      await waitFor(() => {
+        expect(container.querySelector('#customerName')).toBeInTheDocument();
+      });
+
+      expect(parseBookingText).toHaveBeenCalledWith('', null, expect.any(File));
+      expect(container.querySelector('#customerName').value).toBe('Priya Sharma');
+      expect(container.querySelector('#petName').value).toBe('Bruno');
+      expect(container.querySelector('#petType').value).toBe('Dog');
+      expect(container.querySelector('#service').value).toBe('Boarding');
+      expect(container.querySelector('#checkIn').value).toBe('2026-12-10');
+      expect(container.querySelector('#checkOut').value).toBe('2026-12-12');
+      expect(screen.getByText(/AI Voice Transcript:/i)).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      global.MediaRecorder = originalMediaRecorder;
+    }
+  });
+
+  test('shows helpful message when voice recording is unsupported in browser', async () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalMediaRecorder = global.MediaRecorder;
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: undefined,
+    });
+    global.MediaRecorder = undefined;
+
+    try {
+      render(<CustomerHome />);
+      fireEvent.click(screen.getByText(/Fill this out by chatting instead/i));
+      fireEvent.click(screen.getByText(/Speak Request/i));
+
+      expect(screen.getByText(/Voice recording is not supported in this browser/i)).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      global.MediaRecorder = originalMediaRecorder;
+    }
+  });
 });

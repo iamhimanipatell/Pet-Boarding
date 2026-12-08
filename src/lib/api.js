@@ -98,7 +98,26 @@ export const submitBookingRequest = async (formData) => {
   return handleResponse(response);
 };
 
-export const parseBookingText = async (message) => {
+export const parseBookingText = async (message, imageFile = null, audioFile = null) => {
+  if (imageFile || audioFile) {
+    const formData = new FormData();
+    if (message && message.trim()) {
+      formData.append("message", message.trim());
+    }
+    if (imageFile) {
+      formData.append("image", imageFile);
+    }
+    if (audioFile) {
+      formData.append("audio", audioFile);
+    }
+
+    const response = await fetch(`${API_BASE}/api/booking-assistant/parse`, {
+      method: "POST",
+      body: formData,
+    });
+    return handleResponse(response);
+  }
+
   const response = await fetch(`${API_BASE}/api/booking-assistant/parse`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
